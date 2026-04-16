@@ -43,8 +43,18 @@ const PADDING_PREFIX = 4;
 
 export default {
   async fetch(request /* , env, ctx */) {
-    const upgradeHeader = request.headers.get('Upgrade');
     const url = new URL(request.url);
+
+    // Preflight / probe: OPTIONS on any path.
+    // Real Bale API endpoints respond to OPTIONS with a CORS preflight; a Worker
+    // that 404s OPTIONS requests is a subtle fingerprint. Return a neutral
+    // preflight response with the same nginx/Bale header set as the rest of
+    // the camouflage responses.
+    if (request.method === 'OPTIONS') {
+      return handleOptions(request);
+    }
+
+    const upgradeHeader = request.headers.get('Upgrade');
 
     // Camouflage: Bale-like responses for non-WS requests
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
@@ -155,6 +165,26 @@ function jsonResponse(status, body) {
   });
 }
 
+// OPTIONS preflight handler.
+// Mirrors the CORS behaviour of a typical nginx-fronted API: advertises the
+// usual verbs and echoes the client's requested headers back. Keeping the
+// same Server header / header set as the rest of the camouflage so an
+// active probe sees a consistent fingerprint.
+function handleOptions(request) {
+  const reqHeaders = request.headers.get('Access-Control-Request-Headers');
+  const cors = {
+    'Access-Control-Allow-Origin': request.headers.get('Origin') || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': reqHeaders || 'Content-Type, Authorization, X-Bale-Proto',
+    'Access-Control-Max-Age': '86400',
+    'Access-Control-Allow-Credentials': 'true',
+  };
+  return new Response(null, {
+    status: 204,
+    headers: baleHeaders(cors),
+  });
+}
+
 // 
 // LEGACY PASSTHROUGH
 // WebSocket upgrade is forwarded to the backend unchanged.
@@ -218,6 +248,13 @@ async function handleBaleProxy(request, url) {
   const closeBoth = (code, reason) => {
     if (closed) return;
     closed = true;
+    // Best-effort: emit a Bale terminate envelope so the client Read loop
+    // sees a clean EOF before the WebSocket close frame arrives. Wrapped
+    // in try/catch because serverWs may already be in a non-OPEN state
+    // (e.g. if the client initiated the close).
+    if (handshakeDone) {
+      try { serverWs.send(encodeTerminateEnvelope()); } catch (_e) { /* ignore */ }
+    }
     try { serverWs.close(code, reason); } catch (_e) { /* ignore */ }
     try { backendWs.close(code, reason); } catch (_e) { /* ignore */ }
   };
@@ -236,7 +273,10 @@ async function handleBaleProxy(request, url) {
           break;
         }
         case 'request': {
-          if (!handshakeDone) break;
+          if (!handshakeDone) {
+            closeBoth(1002, 'request before handshake');
+            return;
+          }
           const req = decodeRequest(envelope.request);
           lastIndex = req.index;
           if (req.payload) {
@@ -586,5 +626,15 @@ function encodeUpdateEnvelope(data) {
   if (data && data.length > 0) upd.writeBytes(1, data);
   const w = new PbWriter();
   w.writeBytes(2, upd.finish());
+  return w.finish();
+}
+
+// Terminate envelope (ServerEnvelope field 3) — signals a clean EOF to the
+// client BEFORE the WebSocket close frame. The Go client's Read loop treats
+// this as io.EOF which unblocks any in-flight read promptly rather than
+// waiting on the socket-level close to propagate.
+function encodeTerminateEnvelope() {
+  const w = new PbWriter();
+  w.writeBytes(3, new Uint8Array(0));
   return w.finish();
 }

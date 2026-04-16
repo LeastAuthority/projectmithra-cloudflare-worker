@@ -1,4 +1,3 @@
-// ============================================================
 // Mithra Cloudflare Worker — Bale Protocol Bridge
 //
 // This Worker sits between the client and the origin server.
@@ -11,9 +10,8 @@
 //
 // Non-WebSocket requests get Bale-like JSON responses for active
 // probing resistance.
-// ============================================================
 
-// >>> CONFIGURATION — change this to your origin server and backend paths <<<
+// CONFIGURATION — change this to your origin server and backend paths
 const TARGET_DOMAIN = 'xxx.xxx.xx.xx.traefik.me';
 const BACKEND_PATH = "CHANGE THIS TO YOU PREFERRED VARIABLES - EXAMPLES -->" '/versionX/sync/stream';
 
@@ -22,18 +20,18 @@ export default {
     const upgradeHeader = request.headers.get('Upgrade');
     const url = new URL(request.url);
 
-    // ─── CAMOUFLAGE: Bale-like responses for non-WS requests ───
+    // CAMOUFLAGE: Bale-like responses for non-WS requests 
     if (!upgradeHeader || upgradeHeader !== 'websocket') {
       return handleHTTP(url);
     }
 
-    // ─── SECURITY: Validate path ───
+    // SECURITY: Validate path 
     const allowedPaths = ['/api/v4/sync/data-stream', '/w'];
     if (!allowedPaths.includes(url.pathname)) {
       return jsonResponse(404, { ok: false, error: { code: 404, message: 'Not Found' } });
     }
 
-    // ─── DETECT MODE ───
+    // DETECT MODE 
     const baleProto = request.headers.get('X-Bale-Proto');
     if (baleProto === '1' && url.pathname === '/w') {
       return handleBaleProxy(request, url);
@@ -43,9 +41,9 @@ export default {
   }
 };
 
-// ============================================================
+// 
 // HTTP CAMOUFLAGE — Active probing resistance
-// ============================================================
+// 
 
 function handleHTTP(url) {
   const fakeRequestId = () => {
@@ -103,9 +101,9 @@ function jsonResponse(status, body) {
   });
 }
 
-// ============================================================
+// 
 // LEGACY PASSTHROUGH (V2RayNG direct / bale-unwrapper on origin)
-// ============================================================
+// 
 
 async function handleLegacyProxy(request, url) {
   const backendURL = `http://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
@@ -123,9 +121,9 @@ async function handleLegacyProxy(request, url) {
   }
 }
 
-// ============================================================
+// 
 // BALE PROTOCOL BRIDGE
-// ============================================================
+// 
 
 async function handleBaleProxy(request, url) {
   const [clientWs, serverWs] = Object.values(new WebSocketPair());
@@ -219,9 +217,9 @@ function toUint8Array(data) {
   return new TextEncoder().encode(data);
 }
 
-// ============================================================
+// 
 // INLINE PROTOBUF CODEC
-// ============================================================
+// 
 
 class PbWriter {
   constructor() { this.chunks = []; this.length = 0; }
@@ -272,11 +270,11 @@ class PbReader {
   hasMore() { return this.pos < this.len; }
 }
 
-// ============================================================
+// 
 // PADDING — Length-prefix scheme (unified with Go client)
 //
 // Format: [uint16_be(real_length)] [real_data] [random_padding]
-// ============================================================
+// 
 
 function addPadding(data) {
   const dataLen = data.length;
@@ -308,9 +306,9 @@ function stripPadding(data) {
   return data.slice(2, 2 + realLen);
 }
 
-// ============================================================
+// 
 // PROTOBUF MESSAGE FUNCTIONS
-// ============================================================
+// 
 
 function decodeClientEnvelope(buffer) {
   const r = new PbReader(buffer);

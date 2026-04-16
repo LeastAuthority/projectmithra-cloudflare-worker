@@ -3,55 +3,84 @@
 // This Worker sits between the client and the origin server.
 // Two modes:
 //   1. Bale mode (X-Bale-Proto: 1, path /w):
-//      Unwraps Bale protobuf from client, forwards raw VLESS to backend.
+//      Unwraps Bale protobuf from client, forwards raw tunnel bytes to backend.
 //      Wraps backend responses in Bale protobuf for client.
-//   2. Legacy mode (any other request):
+//   2. Legacy mode (any other allowed path):
 //      Passes WebSocket frames through unmodified.
 //
 // Non-WebSocket requests get Bale-like JSON responses for active
 // probing resistance.
 
-// CONFIGURATION — change this to your origin server and backend paths
-const TARGET_DOMAIN = 'xxx.xxx.xx.xx.traefik.me';
-const BACKEND_PATH = "CHANGE THIS TO YOU PREFERRED VARIABLES - EXAMPLES -->" '/versionX/sync/stream';
+// 
+// CONFIGURATION
+//
+// Edit these two constants to point at your backend. The backend should
+// expose a WebSocket endpoint (e.g. Xray/SingBox) at BACKEND_PATH.
+//
+// Using *.traefik.me (or any similar free wildcard DNS) lets you set a
+// TLS SNI that resolves to a raw IP without owning a domain.
+// 
+
+const TARGET_DOMAIN = 'your-backend.example.com';
+const BACKEND_PATH = '/api/v4/sync/data-stream';
+
+// Paths accepted on the Worker. Must include BACKEND_PATH and any
+// Bale-mode path (conventionally `/w`).
+const ALLOWED_PATHS = [BACKEND_PATH, '/w'];
+
+// Hard cap on a single wrapped payload (4 MiB). Must match the Go/Node
+// MaxPayloadSize in bale-transport. Oversize payloads are rejected rather
+// than silently truncated.
+const MAX_PAYLOAD_SIZE = 4 * 1024 * 1024;
+
+// Length-prefix width for the padding scheme (4-byte uint32 big-endian).
+// Must match bale-transport's `paddingLenPrefix`.
+const PADDING_PREFIX = 4;
+
+// 
+// ENTRY POINT
+// 
 
 export default {
-  async fetch(request, env) {
+  async fetch(request /* , env, ctx */) {
     const upgradeHeader = request.headers.get('Upgrade');
     const url = new URL(request.url);
 
-    // CAMOUFLAGE: Bale-like responses for non-WS requests 
-    if (!upgradeHeader || upgradeHeader !== 'websocket') {
+    // Camouflage: Bale-like responses for non-WS requests
+    if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
       return handleHTTP(url);
     }
 
-    // SECURITY: Validate path 
-    const allowedPaths = ['/api/v4/sync/data-stream', '/w'];
-    if (!allowedPaths.includes(url.pathname)) {
+    // Path whitelist
+    if (!ALLOWED_PATHS.includes(url.pathname)) {
       return jsonResponse(404, { ok: false, error: { code: 404, message: 'Not Found' } });
     }
 
-    // DETECT MODE 
+    // Mode selection
     const baleProto = request.headers.get('X-Bale-Proto');
     if (baleProto === '1' && url.pathname === '/w') {
       return handleBaleProxy(request, url);
-    } else {
-      return handleLegacyProxy(request, url);
     }
-  }
+    return handleLegacyProxy(request, url);
+  },
 };
 
 // 
-// HTTP CAMOUFLAGE — Active probing resistance
+// HTTP CAMOUFLAGE — Active-probing resistance
 // 
 
-function handleHTTP(url) {
-  const fakeRequestId = () => {
-    const hex = () => Math.floor(Math.random() * 0xFFFFFFFF).toString(16).padStart(8, '0');
-    return `${hex()}${hex()}${hex()}${hex()}`;
-  };
+function fakeRequestId() {
+  const buf = new Uint8Array(16);
+  crypto.getRandomValues(buf);
+  let s = '';
+  for (let i = 0; i < buf.length; i++) {
+    s += buf[i].toString(16).padStart(2, '0');
+  }
+  return s;
+}
 
-  const baleHeaders = (extra = {}) => ({
+function baleHeaders(extra = {}) {
+  return {
     'Server': 'nginx/1.25.3',
     'X-Request-Id': fakeRequestId(),
     'X-Content-Type-Options': 'nosniff',
@@ -60,26 +89,47 @@ function handleHTTP(url) {
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     'Pragma': 'no-cache',
     ...extra,
-  });
+  };
+}
 
+function handleHTTP(url) {
   if (url.pathname === '/' || url.pathname === '') {
-    return new Response(JSON.stringify({
-      ok: true,
-      result: { version: '5.4.2', apiVersion: 1, mkprotoVersion: 1, serverTime: Date.now() },
-    }), {
-      status: 200,
-      headers: baleHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
-    });
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        result: {
+          version: '5.4.2',
+          apiVersion: 1,
+          mkprotoVersion: 1,
+          serverTime: Date.now(),
+        },
+      }),
+      {
+        status: 200,
+        headers: baleHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
+      }
+    );
   }
 
-  if (['/api/v4/sync/data-stream', '/w'].includes(url.pathname)) {
-    return new Response(JSON.stringify({
-      ok: false,
-      error: { code: 426, message: 'Upgrade Required', description: 'WebSocket connection expected' },
-    }), {
-      status: 426,
-      headers: baleHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Upgrade': 'websocket', 'Connection': 'Upgrade' }),
-    });
+  if (ALLOWED_PATHS.includes(url.pathname)) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: {
+          code: 426,
+          message: 'Upgrade Required',
+          description: 'WebSocket connection expected',
+        },
+      }),
+      {
+        status: 426,
+        headers: baleHeaders({
+          'Content-Type': 'application/json; charset=utf-8',
+          'Upgrade': 'websocket',
+          'Connection': 'Upgrade',
+        }),
+      }
+    );
   }
 
   if (url.pathname === '/favicon.ico') {
@@ -87,7 +137,8 @@ function handleHTTP(url) {
   }
   if (url.pathname === '/robots.txt') {
     return new Response('User-agent: *\nDisallow: /\n', {
-      status: 200, headers: baleHeaders({ 'Content-Type': 'text/plain' }),
+      status: 200,
+      headers: baleHeaders({ 'Content-Type': 'text/plain' }),
     });
   }
 
@@ -97,26 +148,30 @@ function handleHTTP(url) {
 function jsonResponse(status, body) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Server': 'nginx/1.25.3' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Server': 'nginx/1.25.3',
+    },
   });
 }
 
 // 
-// LEGACY PASSTHROUGH (V2RayNG direct / bale-unwrapper on origin)
+// LEGACY PASSTHROUGH
+// WebSocket upgrade is forwarded to the backend unchanged.
 // 
 
 async function handleLegacyProxy(request, url) {
-  const backendURL = `http://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
+  const backendURL = `https://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
   const newRequest = new Request(backendURL, {
     method: request.method,
     headers: request.headers,
-    redirect: 'follow'
+    redirect: 'follow',
   });
   newRequest.headers.set('Host', TARGET_DOMAIN);
 
   try {
     return await fetch(newRequest);
-  } catch (e) {
+  } catch (_e) {
     return jsonResponse(502, { ok: false, error: { code: 502, message: 'Bad Gateway' } });
   }
 }
@@ -126,19 +181,25 @@ async function handleLegacyProxy(request, url) {
 // 
 
 async function handleBaleProxy(request, url) {
-  const [clientWs, serverWs] = Object.values(new WebSocketPair());
+  const pair = new WebSocketPair();
+  const clientWs = pair[0];
+  const serverWs = pair[1];
   serverWs.accept();
 
   // Connect to backend
-  const backendURL = `http://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
+  const backendURL = `https://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
   const backendRequest = new Request(backendURL, {
-    headers: { 'Upgrade': 'websocket', 'Connection': 'Upgrade', 'Host': TARGET_DOMAIN },
+    headers: {
+      'Upgrade': 'websocket',
+      'Connection': 'Upgrade',
+      'Host': TARGET_DOMAIN,
+    },
   });
 
   let backendResponse;
   try {
     backendResponse = await fetch(backendRequest);
-  } catch (e) {
+  } catch (_e) {
     serverWs.close(1011, 'Backend unreachable');
     return new Response(null, { status: 101, webSocket: clientWs });
   }
@@ -152,9 +213,18 @@ async function handleBaleProxy(request, url) {
 
   let handshakeDone = false;
   let lastIndex = 0;
+  let closed = false;
 
-  // CLIENT → WORKER: Bale protobuf → unwrap → raw to backend
+  const closeBoth = (code, reason) => {
+    if (closed) return;
+    closed = true;
+    try { serverWs.close(code, reason); } catch (_e) { /* ignore */ }
+    try { backendWs.close(code, reason); } catch (_e) { /* ignore */ }
+  };
+
+  // CLIENT -> WORKER: Bale protobuf -> unwrap -> raw to backend
   serverWs.addEventListener('message', (event) => {
+    if (closed) return;
     try {
       const data = toUint8Array(event.data);
       const envelope = decodeClientEnvelope(data);
@@ -171,6 +241,10 @@ async function handleBaleProxy(request, url) {
           lastIndex = req.index;
           if (req.payload) {
             const clean = stripPadding(req.payload);
+            if (clean.length > MAX_PAYLOAD_SIZE) {
+              closeBoth(1009, 'payload too large');
+              return;
+            }
             backendWs.send(clean);
           }
           break;
@@ -180,146 +254,257 @@ async function handleBaleProxy(request, url) {
           serverWs.send(encodePong(ping.id));
           break;
         }
+        default:
+          // Unknown envelope type — ignore quietly
+          break;
       }
     } catch (err) {
-      console.error('Client frame error:', err.message);
+      console.error('Client frame error:', err && err.message ? err.message : err);
+      closeBoth(1002, 'protocol error');
     }
   });
 
-  // BACKEND → WORKER: raw → wrap in Bale protobuf → client
+  // BACKEND -> WORKER: raw -> wrap in Bale protobuf -> client
   backendWs.addEventListener('message', (event) => {
+    if (closed) return;
     try {
       const data = toUint8Array(event.data);
-      const padded = addPadding(data);
-      let wrapped;
-      if (lastIndex > 0 && Math.random() > 0.3) {
-        wrapped = encodeResponseEnvelope(padded, lastIndex);
-      } else {
-        wrapped = encodeUpdateEnvelope(padded);
+      if (data.length > MAX_PAYLOAD_SIZE) {
+        closeBoth(1009, 'backend payload too large');
+        return;
       }
+      const padded = addPadding(data);
+      const useResponse = lastIndex > 0 && Math.random() > 0.3;
+      const wrapped = useResponse
+        ? encodeResponseEnvelope(padded, lastIndex)
+        : encodeUpdateEnvelope(padded);
       serverWs.send(wrapped);
     } catch (err) {
-      console.error('Backend frame error:', err.message);
+      console.error('Backend frame error:', err && err.message ? err.message : err);
+      closeBoth(1011, 'encode error');
     }
   });
 
-  serverWs.addEventListener('close', () => { try { backendWs.close(); } catch (_) {} });
-  backendWs.addEventListener('close', () => { try { serverWs.close(1000, 'Backend closed'); } catch (_) {} });
-  serverWs.addEventListener('error', () => { try { backendWs.close(); } catch (_) {} });
-  backendWs.addEventListener('error', () => { try { serverWs.close(1011, 'Backend error'); } catch (_) {} });
+  serverWs.addEventListener('close', () => closeBoth(1000, 'client closed'));
+  backendWs.addEventListener('close', () => closeBoth(1000, 'backend closed'));
+  serverWs.addEventListener('error', () => closeBoth(1011, 'client error'));
+  backendWs.addEventListener('error', () => closeBoth(1011, 'backend error'));
 
   return new Response(null, { status: 101, webSocket: clientWs });
 }
 
+// 
+// HELPERS
+// 
+
 function toUint8Array(data) {
-  if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (data instanceof Uint8Array) return data;
-  return new TextEncoder().encode(data);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  // Reject strings explicitly — tunnel traffic is always binary.
+  // Silently TextEncoder-ing a string would corrupt real binary paths
+  // whose bytes happen not to be valid UTF-8.
+  throw new Error('Expected binary WebSocket frame, got ' + typeof data);
 }
 
 // 
 // INLINE PROTOBUF CODEC
+// Matches bale-transport/bale (Go) and server/unwrapper (Node) byte-for-byte.
 // 
 
 class PbWriter {
-  constructor() { this.chunks = []; this.length = 0; }
+  constructor() {
+    this.chunks = [];
+    this.length = 0;
+  }
   writeVarint(v) {
-    const buf = []; v = v >>> 0;
-    while (v > 0x7f) { buf.push((v & 0x7f) | 0x80); v >>>= 7; }
+    if (!Number.isSafeInteger(v) || v < 0) {
+      throw new Error('writeVarint: value out of range');
+    }
+    const buf = [];
+    while (v > 0x7f) {
+      buf.push((v & 0x7f) | 0x80);
+      v = Math.floor(v / 128);
+    }
     buf.push(v & 0x7f);
     const bytes = new Uint8Array(buf);
-    this.chunks.push(bytes); this.length += bytes.length;
+    this.chunks.push(bytes);
+    this.length += bytes.length;
     return this;
   }
-  writeTag(fn, wt) { return this.writeVarint((fn << 3) | wt); }
+  writeTag(fn, wt) {
+    return this.writeVarint((fn << 3) | wt);
+  }
   writeBytes(fn, data) {
     if (typeof data === 'string') data = new TextEncoder().encode(data);
     if (!(data instanceof Uint8Array)) return this;
-    this.writeTag(fn, 2); this.writeVarint(data.length);
-    this.chunks.push(data); this.length += data.length;
+    this.writeTag(fn, 2);
+    this.writeVarint(data.length);
+    this.chunks.push(data);
+    this.length += data.length;
     return this;
   }
-  writeInt32(fn, v) { if (v !== 0) { this.writeTag(fn, 0); this.writeVarint(v); } return this; }
+  writeInt32(fn, v) {
+    if (v !== 0) {
+      this.writeTag(fn, 0);
+      this.writeVarint(v);
+    }
+    return this;
+  }
   finish() {
     const result = new Uint8Array(this.length);
     let offset = 0;
-    for (const c of this.chunks) { result.set(c, offset); offset += c.length; }
+    for (const c of this.chunks) {
+      result.set(c, offset);
+      offset += c.length;
+    }
     return result;
   }
 }
 
 class PbReader {
-  constructor(buf) { this.buf = buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf; this.pos = 0; this.len = this.buf.length; }
-  readVarint() {
-    let r = 0, s = 0;
-    while (this.pos < this.len) { const b = this.buf[this.pos++]; r |= (b & 0x7f) << s; if ((b & 0x80) === 0) return r >>> 0; s += 7; if (s > 35) throw new Error('Varint too long'); }
-    throw new Error('Unexpected end');
+  constructor(buf) {
+    this.buf = buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf;
+    this.pos = 0;
+    this.len = this.buf.length;
   }
-  readTag() { const t = this.readVarint(); return { fieldNumber: t >>> 3, wireType: t & 0x07 }; }
-  readBytes() { const len = this.readVarint(); const bytes = this.buf.slice(this.pos, this.pos + len); this.pos += len; return bytes; }
-  readString() { return new TextDecoder().decode(this.readBytes()); }
+  // Varint decode uses arithmetic multiplication instead of bitwise shift
+  // so values with shift >= 25 do not silently truncate under JS 32-bit
+  // bitwise semantics. Correctly handles varints up to 2^53-1.
+  readVarint() {
+    let result = 0;
+    let multiplier = 1;
+    let bytes = 0;
+    while (this.pos < this.len) {
+      const b = this.buf[this.pos++];
+      result += (b & 0x7f) * multiplier;
+      bytes++;
+      if ((b & 0x80) === 0) {
+        if (!Number.isSafeInteger(result)) {
+          throw new Error('Varint exceeds safe integer range');
+        }
+        return result;
+      }
+      if (bytes >= 5) {
+        throw new Error('Varint too long');
+      }
+      multiplier *= 128;
+    }
+    throw new Error('Unexpected end of varint');
+  }
+  readTag() {
+    const t = this.readVarint();
+    return { fieldNumber: t >>> 3, wireType: t & 0x07 };
+  }
+  readBytes() {
+    const len = this.readVarint();
+    if (len < 0 || this.pos + len > this.len) {
+      throw new Error('readBytes length out of range');
+    }
+    const bytes = this.buf.slice(this.pos, this.pos + len);
+    this.pos += len;
+    return bytes;
+  }
+  readString() {
+    return new TextDecoder().decode(this.readBytes());
+  }
   skip(wt) {
     switch (wt) {
-      case 0: this.readVarint(); break;
-      case 1: this.pos += 8; break;
-      case 2: { const l = this.readVarint(); this.pos += l; break; }
-      case 5: this.pos += 4; break;
-      default: throw new Error(`Unknown wire type: ${wt}`);
+      case 0:
+        this.readVarint();
+        break;
+      case 1:
+        this.pos += 8;
+        break;
+      case 2: {
+        const l = this.readVarint();
+        if (this.pos + l > this.len) throw new Error('skip length-delimited out of range');
+        this.pos += l;
+        break;
+      }
+      case 5:
+        this.pos += 4;
+        break;
+      default:
+        throw new Error(`Unknown wire type: ${wt}`);
     }
   }
-  hasMore() { return this.pos < this.len; }
+  hasMore() {
+    return this.pos < this.len;
+  }
 }
 
 // 
-// PADDING — Length-prefix scheme (unified with Go client)
-//
-// Format: [uint16_be(real_length)] [real_data] [random_padding]
+// PADDING — 4-byte length prefix, crypto-random padding bytes
+// Format: [uint32_be(real_length)] [real_data] [random_padding]
+// Matches bale-transport/bale (Go) and server/unwrapper (Node).
 // 
 
 function addPadding(data) {
   const dataLen = data.length;
+  if (dataLen > MAX_PAYLOAD_SIZE) {
+    throw new Error(`payload exceeds MAX_PAYLOAD_SIZE (${dataLen} > ${MAX_PAYLOAD_SIZE})`);
+  }
+
   let targetSize;
   if (dataLen < 50) targetSize = 50 + Math.floor(Math.random() * 150);
   else if (dataLen < 500) targetSize = Math.max(dataLen, 200) + Math.floor(Math.random() * 300);
   else if (dataLen < 4096) targetSize = dataLen + Math.floor(Math.random() * 512);
   else targetSize = dataLen + Math.floor(Math.random() * 64);
-
   if (targetSize < dataLen) targetSize = dataLen;
-  const paddingLen = targetSize - dataLen;
 
-  const result = new Uint8Array(2 + dataLen + paddingLen);
-  // Write uint16 big-endian length prefix
-  result[0] = (dataLen >> 8) & 0xFF;
-  result[1] = dataLen & 0xFF;
-  result.set(data, 2);
-  // Fill padding with random bytes
-  for (let i = 2 + dataLen; i < result.length; i++) {
-    result[i] = Math.floor(Math.random() * 256);
+  const paddingLen = targetSize - dataLen;
+  const result = new Uint8Array(PADDING_PREFIX + dataLen + paddingLen);
+
+  // Write 4-byte big-endian length prefix
+  result[0] = (dataLen >>> 24) & 0xff;
+  result[1] = (dataLen >>> 16) & 0xff;
+  result[2] = (dataLen >>> 8) & 0xff;
+  result[3] = dataLen & 0xff;
+  result.set(data, PADDING_PREFIX);
+
+  // Fill padding with crypto-random bytes (traffic-analysis resistant)
+  if (paddingLen > 0) {
+    const paddingView = result.subarray(PADDING_PREFIX + dataLen);
+    crypto.getRandomValues(paddingView);
   }
   return result;
 }
 
 function stripPadding(data) {
-  if (data.length < 2) return data;
-  const realLen = (data[0] << 8) | data[1];
-  if (realLen + 2 > data.length) return data; // not length-prefixed
-  return data.slice(2, 2 + realLen);
+  if (data.length < PADDING_PREFIX) return data;
+  const realLen =
+    ((data[0] & 0xff) * 0x1000000) +
+    ((data[1] & 0xff) << 16) +
+    ((data[2] & 0xff) << 8) +
+    (data[3] & 0xff);
+  if (realLen < 0 || realLen + PADDING_PREFIX > data.length) return data;
+  return data.slice(PADDING_PREFIX, PADDING_PREFIX + realLen);
 }
 
 // 
-// PROTOBUF MESSAGE FUNCTIONS
+// PROTOBUF MESSAGE ENCODE / DECODE
 // 
 
 function decodeClientEnvelope(buffer) {
   const r = new PbReader(buffer);
-  const result = {};
+  const result = { type: 'unknown' };
   while (r.hasMore()) {
     const { fieldNumber, wireType } = r.readTag();
     switch (fieldNumber) {
-      case 1: result.request = r.readBytes(); result.type = 'request'; break;
-      case 2: result.ping = r.readBytes(); result.type = 'ping'; break;
-      case 3: result.handshakeRequest = r.readBytes(); result.type = 'handshake'; break;
-      default: r.skip(wireType);
+      case 1:
+        result.request = r.readBytes();
+        result.type = 'request';
+        break;
+      case 2:
+        result.ping = r.readBytes();
+        result.type = 'ping';
+        break;
+      case 3:
+        result.handshakeRequest = r.readBytes();
+        result.type = 'handshake';
+        break;
+      default:
+        r.skip(wireType);
     }
   }
   return result;
@@ -331,12 +516,23 @@ function decodeRequest(buffer) {
   while (r.hasMore()) {
     const { fieldNumber, wireType } = r.readTag();
     switch (fieldNumber) {
-      case 1: result.serviceName = r.readString(); break;
-      case 2: result.method = r.readString(); break;
-      case 3: result.payload = r.readBytes(); break;
-      case 4: r.skip(wireType); break; // metadata
-      case 5: result.index = r.readVarint(); break;
-      default: r.skip(wireType);
+      case 1:
+        result.serviceName = r.readString();
+        break;
+      case 2:
+        result.method = r.readString();
+        break;
+      case 3:
+        result.payload = r.readBytes();
+        break;
+      case 4:
+        r.skip(wireType);
+        break;
+      case 5:
+        result.index = r.readVarint();
+        break;
+      default:
+        r.skip(wireType);
     }
   }
   return result;
@@ -354,28 +550,41 @@ function decodePing(buffer) {
 }
 
 function encodeHandshakeResponse() {
-  const inner = new PbWriter(); inner.writeInt32(1, 1); inner.writeInt32(2, 1);
-  const w = new PbWriter(); w.writeBytes(5, inner.finish());
+  const inner = new PbWriter();
+  inner.writeInt32(1, 1);
+  inner.writeInt32(2, 1);
+  const w = new PbWriter();
+  w.writeBytes(5, inner.finish());
   return w.finish();
 }
 
 function encodePong(id) {
-  const inner = new PbWriter(); if (id !== 0) { inner.writeTag(1, 0); inner.writeVarint(id); }
-  const w = new PbWriter(); w.writeBytes(4, inner.finish());
+  const inner = new PbWriter();
+  if (id !== 0) {
+    inner.writeTag(1, 0);
+    inner.writeVarint(id);
+  }
+  const w = new PbWriter();
+  w.writeBytes(4, inner.finish());
   return w.finish();
 }
 
 function encodeResponseEnvelope(data, index) {
   const resp = new PbWriter();
   if (data && data.length > 0) resp.writeBytes(2, data);
-  if (index) { resp.writeTag(3, 0); resp.writeVarint(index); }
-  const w = new PbWriter(); w.writeBytes(1, resp.finish());
+  if (index) {
+    resp.writeTag(3, 0);
+    resp.writeVarint(index);
+  }
+  const w = new PbWriter();
+  w.writeBytes(1, resp.finish());
   return w.finish();
 }
 
 function encodeUpdateEnvelope(data) {
   const upd = new PbWriter();
   if (data && data.length > 0) upd.writeBytes(1, data);
-  const w = new PbWriter(); w.writeBytes(2, upd.finish());
+  const w = new PbWriter();
+  w.writeBytes(2, upd.finish());
   return w.finish();
 }

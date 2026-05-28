@@ -41,7 +41,7 @@ Open Internet
    const TARGET_DOMAIN = 'your-backend.example.com';
    const BACKEND_PATH  = '/api/v4/sync/data-stream';
    ```
-   Using a wildcard-DNS service like `*.traefik.me` or `*.sslip.io` lets you set a TLS SNI that resolves to a raw IP without owning a domain.
+   Using a wildcard-DNS service like `*.nip.io` or `*.sslip.io` lets you set a TLS SNI that resolves to a raw IP without owning a domain.
 
 3. Edit `wrangler.toml` — set your Worker `name`.
 

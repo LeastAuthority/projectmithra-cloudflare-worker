@@ -17,7 +17,7 @@
 // Edit these two constants to point at your backend. The backend should
 // expose a WebSocket endpoint (e.g. Xray/SingBox) at BACKEND_PATH.
 //
-// Using *.nip.io (or any similar free wildcard DNS) lets you set a
+// Using *.nip.io (or any similar free wildcard DNS like traefik.me) lets you set a
 // TLS SNI that resolves to a raw IP without owning a domain.
 // 
 

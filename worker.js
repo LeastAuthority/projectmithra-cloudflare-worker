@@ -19,14 +19,19 @@
 // 
 // CONFIGURATION
 //
-// Edit these two constants to point at your backend. The backend should
-// expose a WebSocket endpoint (e.g. Xray/SingBox) at BACKEND_PATH.
+// Set TARGET_DOMAIN to your backend server using a wildcard DNS service.
+// Cloudflare Workers cannot fetch() bare IP addresses — a hostname is
+// required. Use one of these free wildcard DNS services:
 //
-// Using *.nip.io (or any similar free wildcard DNS like traefik.me) lets you set a
-// TLS SNI that resolves to a raw IP without owning a domain.
+//   nip.io:      1.2.3.4.nip.io      → resolves to 1.2.3.4
+//   traefik.me:  1.2.3.4.traefik.me  → resolves to 1.2.3.4
+//   sslip.io:    1.2.3.4.sslip.io    → resolves to 1.2.3.4
+//
+// The backend should run bale-unwrapper on port 80 with xray behind it.
+// See: https://github.com/projectmithra/bale-transport/tree/main/server
 // 
 
-const TARGET_DOMAIN = 'your-backend.example.com';
+const TARGET_DOMAIN = '0.0.0.0.nip.io';  // ← Replace 0.0.0.0 with your server IP
 const BACKEND_PATH = '/api/v4/sync/data-stream';
 
 // Paths accepted on the Worker. Must include BACKEND_PATH and any

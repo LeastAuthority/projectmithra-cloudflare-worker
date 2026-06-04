@@ -36,9 +36,11 @@ The Worker forwards all WebSocket traffic unchanged. The server-side `bale-unwra
 
 1. Edit `worker.js` — set your backend:
    ```js
-   const TARGET_DOMAIN = '1.2.3.4.nip.io';  // your server IP via nip.io
+   const TARGET_DOMAIN = '1.2.3.4.nip.io';  // Replace 1.2.3.4 with your server IP
    const BACKEND_PATH  = '/api/v4/sync/data-stream';
    ```
+   Cloudflare Workers cannot `fetch()` bare IPs — use a wildcard DNS service:
+   `nip.io`, `traefik.me`, or `sslip.io` (e.g. `91.198.108.236.nip.io`).
 
 2. Deploy:
    ```bash

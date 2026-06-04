@@ -1,4 +1,4 @@
-// Mithra Cloudflare Worker — Bale Protocol Bridge
+// Mithra Cloudflare Worker - Bale Protocol Bridge
 //
 // This Worker sits between the client and the origin server.
 // It forwards all WebSocket traffic to the backend via passthrough.

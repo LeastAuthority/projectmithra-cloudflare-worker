@@ -1,12 +1,17 @@
 // Mithra Cloudflare Worker — Bale Protocol Bridge
 //
 // This Worker sits between the client and the origin server.
-// Two modes:
-//   1. Bale mode (X-Bale-Proto: 1, path /w):
-//      Unwraps Bale protobuf from client, forwards raw tunnel bytes to backend.
-//      Wraps backend responses in Bale protobuf for client.
-//   2. Legacy mode (any other allowed path):
-//      Passes WebSocket frames through unmodified.
+// It forwards all WebSocket traffic to the backend via passthrough.
+// The server-side bale-unwrapper (bale-transport/server/unwrapper/)
+// auto-detects Bale protobuf vs raw connections and handles stripping.
+//
+// The Worker provides active-probing resistance: non-WebSocket requests
+// receive Bale-like JSON responses so the endpoint looks like a real
+// Bale API server to scanners and censors.
+//
+// An optional in-Worker Bale mode (handleBaleProxy) is included but
+// commented out in the routing logic — it offloads protobuf processing
+// to the CF edge but requires backend WebSocket upgrade compatibility.
 //
 // Non-WebSocket requests get Bale-like JSON responses for active
 // probing resistance.
@@ -66,11 +71,20 @@ export default {
       return jsonResponse(404, { ok: false, error: { code: 404, message: 'Not Found' } });
     }
 
-    // Mode selection
-    const baleProto = request.headers.get('X-Bale-Proto');
-    if (baleProto === '1' && url.pathname === '/w') {
-      return handleBaleProxy(request, url);
-    }
+    // All WebSocket traffic is forwarded via legacy passthrough.
+    // The server-side bale-unwrapper auto-detects Bale protobuf vs raw
+    // connections and handles protocol stripping. This is more reliable
+    // than in-Worker Bale mode (handleBaleProxy) which requires the
+    // backend to accept minimal-header WebSocket upgrades.
+    //
+    // To re-enable in-Worker Bale processing (offloads protobuf work to
+    // CF edge), uncomment the block below and ensure your backend accepts
+    // WebSocket upgrades with only Upgrade/Connection/Host headers.
+    //
+    // const baleProto = request.headers.get('X-Bale-Proto');
+    // if (baleProto === '1' && url.pathname === '/w') {
+    //   return handleBaleProxy(request, url);
+    // }
     return handleLegacyProxy(request, url);
   },
 };
@@ -191,7 +205,7 @@ function handleOptions(request) {
 // 
 
 async function handleLegacyProxy(request, url) {
-  const backendURL = `https://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
+  const backendURL = `http://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
   const newRequest = new Request(backendURL, {
     method: request.method,
     headers: request.headers,
@@ -217,7 +231,7 @@ async function handleBaleProxy(request, url) {
   serverWs.accept();
 
   // Connect to backend
-  const backendURL = `https://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
+  const backendURL = `http://${TARGET_DOMAIN}${BACKEND_PATH}${url.search}`;
   const backendRequest = new Request(backendURL, {
     headers: {
       'Upgrade': 'websocket',

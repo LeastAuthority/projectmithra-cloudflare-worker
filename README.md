@@ -1,4 +1,4 @@
-# Cloudflare Worker — Tunnel Relay
+# Cloudflare Worker - Tunnel Relay
 
 ## Project Mithra
 

@@ -482,8 +482,8 @@ class PbReader {
 }
 
 // 
-// PADDING — 4-byte length prefix, crypto-random padding bytes
-// Format: [uint32_be(real_length)] [real_data] [random_padding]
+// PADDING — protobuf-encoded length prefix, crypto-random padding bytes
+// Format: [0x0A][varint(dataLen)][data][random_padding]
 // Matches bale-transport/bale (Go) and server/unwrapper (Node).
 // 
 
@@ -500,25 +500,50 @@ function addPadding(data) {
   else targetSize = dataLen + Math.floor(Math.random() * 64);
   if (targetSize < dataLen) targetSize = dataLen;
 
-  const paddingLen = targetSize - dataLen;
-  const result = new Uint8Array(PADDING_PREFIX + dataLen + paddingLen);
+  // Encode length as protobuf tag+varint: [0x0A][varint(dataLen)]
+  // Tag 0x0A = field 1, wire type 2 (length-delimited).
+  const hdr = [0x0A];
+  let v = dataLen;
+  while (v > 0x7f) {
+    hdr.push((v & 0x7f) | 0x80);
+    v = v >>> 7;
+  }
+  hdr.push(v & 0x7f);
+  const hdrLen = hdr.length;
 
-  // Write 4-byte big-endian length prefix
-  result[0] = (dataLen >>> 24) & 0xff;
-  result[1] = (dataLen >>> 16) & 0xff;
-  result[2] = (dataLen >>> 8) & 0xff;
-  result[3] = dataLen & 0xff;
-  result.set(data, PADDING_PREFIX);
+  const paddingLen = targetSize - dataLen;
+  const result = new Uint8Array(hdrLen + dataLen + paddingLen);
+
+  // Write protobuf header
+  for (let i = 0; i < hdrLen; i++) result[i] = hdr[i];
+  result.set(data, hdrLen);
 
   // Fill padding with crypto-random bytes (traffic-analysis resistant)
   if (paddingLen > 0) {
-    const paddingView = result.subarray(PADDING_PREFIX + dataLen);
+    const paddingView = result.subarray(hdrLen + dataLen);
     crypto.getRandomValues(paddingView);
   }
   return result;
 }
 
 function stripPadding(data) {
+  if (data.length < 2) return data;
+  // New format: 0x0A (protobuf tag field 1, wire type 2) + varint length
+  if (data[0] === 0x0A) {
+    let pos = 1;
+    let realLen = 0;
+    let multiplier = 1;
+    while (pos < data.length) {
+      const b = data[pos++];
+      realLen += (b & 0x7f) * multiplier;
+      if ((b & 0x80) === 0) break;
+      multiplier *= 128;
+      if (pos > 6) return data; // varint too long
+    }
+    if (realLen + pos > data.length) return data;
+    return data.slice(pos, pos + realLen);
+  }
+  // Legacy format: 4-byte uint32_be prefix
   if (data.length < PADDING_PREFIX) return data;
   const realLen =
     ((data[0] & 0xff) * 0x1000000) +

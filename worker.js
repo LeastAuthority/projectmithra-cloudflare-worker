@@ -194,7 +194,7 @@ function handleOptions(request) {
   const cors = {
     'Access-Control-Allow-Origin': request.headers.get('Origin') || '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': reqHeaders || 'Content-Type, Authorization, X-Bale-Proto',
+    'Access-Control-Allow-Headers': reqHeaders || 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     'Access-Control-Allow-Credentials': 'true',
   };

@@ -64,7 +64,7 @@ The Worker forwards all WebSocket traffic unchanged. The server-side `bale-unwra
 |----------|---------|---------|
 | `TARGET_DOMAIN` | `your-backend.example.com` | Backend hostname (use `IP.nip.io` for raw IPs) |
 | `BACKEND_PATH` | `/api/v4/sync/data-stream` | WebSocket path on the backend |
-| `ALLOWED_PATHS` | `[BACKEND_PATH, '/w']` | Accepted WebSocket paths |
+| `ALLOWED_PATHS` | `[BACKEND_PATH, '/ws/']` | Accepted WebSocket paths |
 | `MAX_PAYLOAD_SIZE` | 4 MiB | Max single frame size |
 | `PADDING_PREFIX` | 4 bytes | Length-prefix width (matches bale-transport) |
 
@@ -73,7 +73,7 @@ The Worker forwards all WebSocket traffic unchanged. The server-side `bale-unwra
 | Request | Response |
 |---------|----------|
 | `GET /` | 200 JSON `{ ok: true, result: { version, apiVersion, serverTime } }` |
-| `GET /w` (no WS) | 426 JSON `{ error: "Upgrade Required" }` + `Upgrade: websocket` |
+| `GET /ws/` (no WS) | 426 JSON `{ error: "Upgrade Required" }` + `Upgrade: websocket` |
 | `OPTIONS /*` | 204 with CORS headers |
 | `GET /robots.txt` | `User-agent: * / Disallow: /` |
 | Anything else | 404 JSON |

@@ -36,7 +36,7 @@ const BACKEND_PATH = '/api/v4/sync/data-stream';
 
 // Paths accepted on the Worker. Must include BACKEND_PATH and any
 // Bale-mode path (conventionally `/w`).
-const ALLOWED_PATHS = [BACKEND_PATH, '/w'];
+const ALLOWED_PATHS = [BACKEND_PATH, '/ws/'];
 
 // Hard cap on a single wrapped payload (4 MiB). Must match the Go/Node
 // MaxPayloadSize in bale-transport. Oversize payloads are rejected rather
@@ -87,7 +87,7 @@ export default {
     // WebSocket upgrades with only Upgrade/Connection/Host headers.
     //
     // const baleProto = request.headers.get('X-Bale-Proto');
-    // if (baleProto === '1' && url.pathname === '/w') {
+    // if (baleProto === '1' && url.pathname === '/ws/') {
     //   return handleBaleProxy(request, url);
     // }
     return handleLegacyProxy(request, url);

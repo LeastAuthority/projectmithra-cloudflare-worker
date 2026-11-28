@@ -601,6 +601,9 @@ function encodeHandshakeResponse() {
   const inner = new PbWriter();
   inner.writeInt32(1, 1);
   inner.writeInt32(2, 1);
+  // serverTime as int64 varint (field 3, milliseconds)
+  inner.writeTag(3, 0);
+  inner.writeVarint(Date.now());
   const w = new PbWriter();
   w.writeBytes(5, inner.finish());
   return w.finish();

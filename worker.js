@@ -123,21 +123,10 @@ function baleHeaders(extra = {}) {
 
 function handleHTTP(url) {
   if (url.pathname === '/' || url.pathname === '') {
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        result: {
-          version: '5.4.2',
-          apiVersion: 1,
-          mkprotoVersion: 1,
-          serverTime: Date.now(),
-        },
-      }),
-      {
-        status: 200,
-        headers: baleHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
-      }
-    );
+    return new Response('', {
+      status: 401,
+      headers: baleHeaders(),
+    });
   }
 
   if (ALLOWED_PATHS.includes(url.pathname)) {

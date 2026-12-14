@@ -36,7 +36,7 @@ const BACKEND_PATH = '/api/v4/sync/data-stream';
 
 // Paths accepted on the Worker. Must include BACKEND_PATH and any
 // Bale-mode path (conventionally `/w`).
-const ALLOWED_PATHS = [BACKEND_PATH, '/ws/'];
+const ALLOWED_PATHS = ['/ws/'];
 
 // Hard cap on a single wrapped payload (4 MiB). Must match the Go/Node
 // MaxPayloadSize in bale-transport. Oversize payloads are rejected rather
